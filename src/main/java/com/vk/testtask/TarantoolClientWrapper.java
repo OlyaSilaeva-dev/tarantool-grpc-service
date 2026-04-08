@@ -1,7 +1,8 @@
 package com.vk.testtask;
 
-import io.tarantool.client.box.TarantoolBoxClient;
-import io.tarantool.client.factory.TarantoolFactory;
+import org.tarantool.TarantoolClient;
+import org.tarantool.TarantoolClientImpl;
+import org.tarantool.TarantoolClientConfig;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -9,32 +10,56 @@ import java.util.Optional;
 
 public class TarantoolClientWrapper {
 
-    private final TarantoolBoxClient client;
+    private final TarantoolClient client;
 
     public TarantoolClientWrapper() {
         try {
-            client = TarantoolFactory.box().build();
-            client.eval("return _TARANTOOL").join();
-            client.eval("return box.schema.create_space('KV'):create_index('pk')").join();
+            TarantoolClientConfig config = new TarantoolClientConfig();
+            config.username = "guest";
+            config.password = null;
 
-            client.eval("box.space.KV:format({" +
-                    "{name = 'key', type = 'string'}," +
-                    "{name = 'value', type = 'varbinary', is_nullable = true}" +
-                    "})").join();
+            client = new TarantoolClientImpl("127.0.0.1:3301", config);
+
+            List<?> version = client.syncOps().eval("return _TARANTOOL");
+            System.out.println("Connected to Tarantool: " + version);
+
+            initializeSchema();
         } catch (Exception e) {
-            throw new RuntimeException("Failed to connect to Tarantool: " + e.getMessage());
+            throw new RuntimeException("Failed to connect to Tarantool: " + e.getMessage(), e);
+        }
+    }
+
+    private void initializeSchema() {
+        try {
+            List<?> exists = client.syncOps().eval("return box.space.KV ~= nil");
+            boolean spaceExists = !exists.isEmpty() && Boolean.TRUE.equals(exists.get(0));
+
+            if (!spaceExists) {
+                System.out.println("Creating space KV with string index...");
+                client.syncOps().eval("box.schema.space.create('KV', {if_not_exists=true})");
+                client.syncOps().eval("box.space.KV:create_index('primary', {type='tree', parts={1, 'string'}, if_not_exists=true})");
+                System.out.println("Space KV created successfully");
+            } else {
+                System.out.println("Space KV already exists, reusing existing data");
+            }
+        } catch (Exception e) {
+            System.err.println("Warning: Could not initialize schema: " + e.getMessage());
         }
     }
 
     public void put(String key, byte[] value) {
-        String lua;
-        if (value == null) {
-            lua = String.format("box.space.KV:insert({'%s', nil})", key);
-        } else {
-            String escapedValue = escapeLuaString(new String(value));
-            lua = String.format("box.space.KV:insert({'%s', '%s'})", key, escapedValue);
+        try {
+            String escapedKey = escapeLuaString(key);
+            if (value == null) {
+                client.syncOps().eval(String.format("box.space.KV:replace({'%s', nil})", escapedKey));
+            } else {
+                String valueStr = new String(value);
+                String escapedValue = escapeLuaString(valueStr);
+                client.syncOps().eval(String.format("box.space.KV:replace({'%s', '%s'})", escapedKey, escapedValue));
+            }
+        } catch (Exception e) {
+            throw new RuntimeException("Failed to put value for key: " + key, e);
         }
-        client.eval(lua).join();
     }
 
     public void put(String key, String value) {
@@ -48,16 +73,23 @@ public class TarantoolClientWrapper {
 
     @SuppressWarnings("unchecked")
     public Optional<byte[]> get(String key) {
-        String lua = String.format(
-                "local t = box.space.KV:select('%s')[1] return t and t[2] or nil",
-                escapeLuaString(key)
-        );
-        List<?> result = (List<?>) client.eval(lua).join();
+        try {
+            List<?> result = client.syncOps().eval(String.format(
+                    "local t = box.space.KV:select('%s')[1] return t and t[2] or nil",
+                    escapeLuaString(key)));
 
-        if (result != null && !result.isEmpty() && result.get(0) != null) {
-            return Optional.of((byte[]) result.get(0));
+            if (result != null && !result.isEmpty() && result.get(0) != null) {
+                Object value = result.get(0);
+                if (value instanceof String) {
+                    return Optional.of(((String) value).getBytes());
+                } else if (value instanceof byte[]) {
+                    return Optional.of((byte[]) value);
+                }
+            }
+            return Optional.empty();
+        } catch (Exception e) {
+            return Optional.empty();
         }
-        return Optional.empty();
     }
 
     public Optional<KeyValue> getKeyValue(String key) {
@@ -65,51 +97,30 @@ public class TarantoolClientWrapper {
     }
 
     public Optional<String> getString(String key) {
-        return get(key).map(bytes -> new String(bytes));
+        return get(key).map(String::new);
     }
 
     public boolean delete(String key) {
-        String lua = String.format(
-                "return box.space.KV:delete('%s') ~= nil",
-                escapeLuaString(key)
-        );
-        List<?> result = (List<?>) client.eval(lua).join();
-        return result != null && !result.isEmpty() && Boolean.TRUE.equals(result.get(0));
-    }
-
-    @SuppressWarnings("unchecked")
-    public List<KeyValue> range(String keySince, String keyTo) {
-        String lua =
-                "local result = {} " +
-                        "local start = '" + escapeLuaString(keySince) + "' " +
-                        "local finish = '" + escapeLuaString(keyTo) + "' " +
-                        "for _, tuple in box.space.KV:pairs(start, {iterator = 'GE'}) do " +
-                        "    if tuple[1] > finish then break end " +
-                        "    table.insert(result, {tuple[1], tuple[2]}) " +
-                        "end " +
-                        "return result";
-
-        List<List<Object>> result = (List<List<Object>>) client.eval(lua).join();
-        List<KeyValue> keyValues = new ArrayList<>();
-
-        if (result != null) {
-            for (List<Object> tuple : result) {
-                if (tuple.size() >= 2) {
-                    String key = tuple.get(0).toString();
-                    byte[] value = tuple.get(1) instanceof byte[] ? (byte[]) tuple.get(1) : null;
-                    keyValues.add(new KeyValue(key, value));
-                }
-            }
+        try {
+            List<?> result = client.syncOps().eval(String.format(
+                    "return box.space.KV:delete('%s') ~= nil",
+                    escapeLuaString(key)));
+            return result != null && !result.isEmpty() && Boolean.TRUE.equals(result.get(0));
+        } catch (Exception e) {
+            return false;
         }
-        return keyValues;
     }
 
     public long count() {
-        List<?> result = (List<?>) client.eval("return box.space.KV:len()").join();
-        if (result != null && !result.isEmpty() && result.get(0) instanceof Number) {
-            return ((Number) result.get(0)).longValue();
+        try {
+            List<?> result = client.syncOps().eval("return box.space.KV:len()");
+            if (result != null && !result.isEmpty() && result.get(0) instanceof Number) {
+                return ((Number) result.get(0)).longValue();
+            }
+            return 0;
+        } catch (Exception e) {
+            return 0;
         }
-        return 0;
     }
 
     public boolean exists(String key) {
@@ -118,26 +129,63 @@ public class TarantoolClientWrapper {
 
     @SuppressWarnings("unchecked")
     public List<KeyValue> getAll() {
-        List<List<Object>> result = (List<List<Object>>) client.eval("return box.space.KV:select()").join();
-        List<KeyValue> keyValues = new ArrayList<>();
+        try {
 
-        if (result != null) {
-            for (List<Object> tuple : result) {
-                if (tuple.size() >= 2) {
-                    String key = tuple.get(0).toString();
-                    byte[] value = tuple.get(1) instanceof byte[] ? (byte[]) tuple.get(1) : null;
-                    keyValues.add(new KeyValue(key, value));
+            Object rawResult = client.syncOps().eval("return box.space.KV:select()");
+
+            List<KeyValue> keyValues = new ArrayList<>();
+
+            if (rawResult instanceof List) {
+                List<?> outerList = (List<?>) rawResult;
+
+                for (Object item : outerList) {
+                    if (item instanceof List) {
+                        List<?> innerList = (List<?>) item;
+
+                        if (!innerList.isEmpty() && innerList.get(0) instanceof List) {
+                            for (Object subItem : innerList) {
+                                if (subItem instanceof List) {
+                                    List<?> tuple = (List<?>) subItem;
+                                    if (tuple.size() >= 2) {
+                                        String key = tuple.get(0).toString();
+                                        Object valObj = tuple.get(1);
+                                        byte[] value = null;
+                                        if (valObj instanceof String) {
+                                            value = ((String) valObj).getBytes();
+                                        }
+                                        keyValues.add(new KeyValue(key, value));
+                                    }
+                                }
+                            }
+                        } else if (innerList.size() >= 2) {
+                            String key = innerList.get(0).toString();
+                            Object valObj = innerList.get(1);
+                            byte[] value = null;
+                            if (valObj instanceof String) {
+                                value = ((String) valObj).getBytes();
+                            }
+                            keyValues.add(new KeyValue(key, value));
+                        }
+                    }
                 }
             }
+
+            return keyValues;
+        } catch (Exception e) {
+            System.err.println("getAll error: " + e.getMessage());
+            return new ArrayList<>();
         }
-        return keyValues;
     }
 
     public void clear() {
-        client.eval("box.space.KV:truncate()").join();
+        try {
+            client.syncOps().eval("box.space.KV:truncate()");
+        } catch (Exception e) {
+            throw new RuntimeException("Failed to clear space", e);
+        }
     }
 
-    public void close() throws Exception {
+    public void close() {
         if (client != null) {
             client.close();
         }

@@ -53,13 +53,13 @@ public class TarantoolServiceImpl extends TarantoolServiceGrpc.TarantoolServiceI
             tarantoolClient.put(key, value);
             TarantoolServiceOuterClass.PutResponse response =
                     TarantoolServiceOuterClass.PutResponse.newBuilder()
-                            .setSuccess(String.valueOf(true))
+                            .setSuccess("true")
                             .build();
             responseObserver.onNext(response);
         } catch (Exception e) {
             TarantoolServiceOuterClass.PutResponse response =
                     TarantoolServiceOuterClass.PutResponse.newBuilder()
-                            .setSuccess(String.valueOf(false))
+                            .setSuccess("false")
                             .build();
             responseObserver.onNext(response);
         }
@@ -101,24 +101,32 @@ public class TarantoolServiceImpl extends TarantoolServiceGrpc.TarantoolServiceI
     @Override
     public void range(TarantoolServiceOuterClass.RangeRequest request,
                       StreamObserver<TarantoolServiceOuterClass.KeyValue> responseObserver) {
+        try {
+            String keySince = request.getKeySince();
+            String keyTo = request.getKeyTo();
 
-        String keySince = request.getKeySince();
-        String keyTo = request.getKeyTo();
+            List<KeyValue> all = tarantoolClient.getAll();
 
-        List<KeyValue> range = tarantoolClient.range(keySince, keyTo);
+            for (KeyValue kv : all) {
+                String key = kv.getKey();
+                if (key.compareTo(keySince) >= 0 && key.compareTo(keyTo) <= 0) {
+                    String valueStr = kv.getValue() != null ? new String(kv.getValue()) : "";
 
-        for (KeyValue kv : range) {
-            TarantoolServiceOuterClass.KeyValue.Builder kvBuilder =
-                    TarantoolServiceOuterClass.KeyValue.newBuilder()
-                            .setKey(kv.getKey());
-
-            if (kv.getValue() != null) {
-                kvBuilder.setValue(String.valueOf(ByteString.copyFrom(kv.getValue())));
+                    TarantoolServiceOuterClass.KeyValue response =
+                            TarantoolServiceOuterClass.KeyValue.newBuilder()
+                                    .setKey(key)
+                                    .setValue(valueStr)
+                                    .build();
+                    responseObserver.onNext(response);
+                }
             }
 
-            responseObserver.onNext(kvBuilder.build());
-        }
+            responseObserver.onCompleted();
 
-        responseObserver.onCompleted();
+        } catch (Exception e) {
+            System.err.println("RANGE error: " + e.getMessage());
+            e.printStackTrace();
+            responseObserver.onError(e);
+        }
     }
 }

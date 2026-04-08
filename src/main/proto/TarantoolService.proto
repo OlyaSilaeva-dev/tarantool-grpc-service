@@ -1,5 +1,5 @@
 syntax = "proto3";
-package com.vk.testtask.grpc;
+package com.vk.testtask;
 
 service TarantoolService {
   rpc put(PutRequest) returns (PutResponse);

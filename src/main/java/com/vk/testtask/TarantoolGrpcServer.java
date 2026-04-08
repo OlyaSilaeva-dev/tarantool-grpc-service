@@ -36,6 +36,10 @@ public class TarantoolGrpcServer {
         }
     }
 
+    public int getPort() {
+        return server.getPort();
+    }
+
     public void blockUntilShutdown() throws InterruptedException {
         if (server != null) {
             server.awaitTermination();
