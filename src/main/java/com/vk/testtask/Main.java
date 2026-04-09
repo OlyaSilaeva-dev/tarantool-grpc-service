@@ -1,7 +1,7 @@
 package com.vk.testtask;
 
-import com.vk.testtask.grpc.TarantoolServiceGrpc;
-import com.vk.testtask.grpc.TarantoolServiceOuterClass;
+import com.vk.testtask.TarantoolServiceGrpc;
+import com.vk.testtask.TarantoolServiceOuterClass;
 import io.grpc.ManagedChannel;
 import io.grpc.ManagedChannelBuilder;
 

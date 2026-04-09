@@ -11,7 +11,7 @@ gRPC сервис для работы с Tarantool (ключ-значение х
 - Maven
 
 # 1. Запустить контейнер Tarantool
-docker run -d --name tarantool -p 127.0.0.1:3301:3301 tarantool/tarantool:1.5
+docker run -d --name tarantool -p 127.0.0.1:3301:3301 tarantool/tarantool:2.11
 
 # 2. Проверить, что контейнер запущен
 docker ps

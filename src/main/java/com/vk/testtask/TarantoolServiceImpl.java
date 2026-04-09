@@ -1,7 +1,5 @@
 package com.vk.testtask;
 
-import com.vk.testtask.grpc.TarantoolServiceGrpc;
-import com.vk.testtask.grpc.TarantoolServiceOuterClass;
 import io.grpc.stub.StreamObserver;
 import com.google.protobuf.ByteString;
 
